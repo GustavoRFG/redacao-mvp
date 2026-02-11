@@ -2,21 +2,33 @@ import { NextResponse } from "next/server";
 import OpenAI from "openai";
 import { createClient } from "@supabase/supabase-js";
 
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY! });
+export const runtime = "nodejs"; // garante Node no Vercel (não Edge)
 
-const supabaseAdmin = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
+function getOpenAIClient() {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) throw new Error("OPENAI_API_KEY não configurada no ambiente.");
+  return new OpenAI({ apiKey });
+}
+
+function getSupabaseAdmin() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url) throw new Error("NEXT_PUBLIC_SUPABASE_URL não configurada.");
+  if (!key) throw new Error("SUPABASE_SERVICE_ROLE_KEY não configurada.");
+  return createClient(url, key);
+}
 
 export async function POST(req: Request) {
   try {
+    const openai = getOpenAIClient();          // ✅ aqui (lazy)
+    const supabaseAdmin = getSupabaseAdmin();  // ✅ aqui (lazy)
+
     const { essayId } = await req.json();
     if (!essayId) {
       return NextResponse.json({ error: "essayId ausente" }, { status: 400 });
     }
 
-    // 1) buscar a redação (AGORA trazendo owner_id)
+    // 1) buscar a redação (traz owner_id + storage_path)
     const { data: essay, error: e1 } = await supabaseAdmin
       .from("essays")
       .select("id, owner_id, storage_path")
@@ -69,7 +81,7 @@ export async function POST(req: Request) {
 
     const text = (resp.output_text ?? "").trim();
 
-    // 4) salvar em transcription_runs (PASSANDO owner_id)
+    // 4) salvar em transcription_runs (com owner_id)
     const { error: e3 } = await supabaseAdmin.from("transcription_runs").insert({
       owner_id: ownerId,
       essay_id: essayId,
@@ -83,7 +95,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: e3.message }, { status: 500 });
     }
 
-    // 5) upsert do texto final (PASSANDO owner_id)
+    // 5) upsert do texto final (com owner_id)
     const { error: e4 } = await supabaseAdmin.from("essay_text").upsert({
       owner_id: ownerId,
       essay_id: essayId,
@@ -95,7 +107,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: e4.message }, { status: 500 });
     }
 
-    // opcional: marcar status
+    // 6) marcar status
     await supabaseAdmin.from("essays").update({ status: "transcribed" }).eq("id", essayId);
 
     return NextResponse.json({ ok: true, text });

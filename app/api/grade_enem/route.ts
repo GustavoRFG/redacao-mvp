@@ -2,12 +2,21 @@ import { NextResponse } from "next/server";
 import OpenAI from "openai";
 import { createClient } from "@supabase/supabase-js";
 
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY! });
+export const runtime = "nodejs"; // garante Node no Vercel (não Edge)
 
-const supabaseAdmin = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
+function getOpenAIClient() {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) throw new Error("OPENAI_API_KEY não configurada no ambiente.");
+  return new OpenAI({ apiKey });
+}
+
+function getSupabaseAdmin() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url) throw new Error("NEXT_PUBLIC_SUPABASE_URL não configurada.");
+  if (!key) throw new Error("SUPABASE_SERVICE_ROLE_KEY não configurada.");
+  return createClient(url, key);
+}
 
 type EnemResult = {
   c1: number; // 0..200
@@ -24,6 +33,9 @@ type EnemResult = {
 
 export async function POST(req: Request) {
   try {
+    const openai = getOpenAIClient();          // ✅ aqui (lazy)
+    const supabaseAdmin = getSupabaseAdmin();  // ✅ aqui (lazy)
+
     const { essayId } = await req.json();
     if (!essayId) {
       return NextResponse.json({ error: "essayId ausente" }, { status: 400 });
@@ -98,35 +110,32 @@ export async function POST(req: Request) {
               c5: { type: "integer", minimum: 0, maximum: 200 },
               total: { type: "integer", minimum: 0, maximum: 1000 },
               feedback: { type: "string" },
-              strengths: {
-                type: "array",
-                items: { type: "string" },
-                maxItems: 8,
-              },
-              improvements: {
-                type: "array",
-                items: { type: "string" },
-                maxItems: 10,
-              },
-              suggestions: {
-                type: "array",
-                items: { type: "string" },
-                maxItems: 10,
-              },
+              strengths: { type: "array", items: { type: "string" }, maxItems: 8 },
+              improvements: { type: "array", items: { type: "string" }, maxItems: 10 },
+              suggestions: { type: "array", items: { type: "string" }, maxItems: 10 },
             },
-            required: ["c1", "c2", "c3", "c4", "c5", "total", "feedback", "strengths", "improvements", "suggestions"],
+            required: [
+              "c1",
+              "c2",
+              "c3",
+              "c4",
+              "c5",
+              "total",
+              "feedback",
+              "strengths",
+              "improvements",
+              "suggestions",
+            ],
           },
         },
       },
     });
 
-    // SDK devolve texto já como string; aqui vamos parsear
     const raw = (resp.output_text ?? "").trim();
     const result = JSON.parse(raw) as EnemResult;
 
     // garantir total coerente
-    const computedTotal = result.c1 + result.c2 + result.c3 + result.c4 + result.c5;
-    result.total = computedTotal;
+    result.total = result.c1 + result.c2 + result.c3 + result.c4 + result.c5;
 
     // 4) salvar histórico
     const { error: e3 } = await supabaseAdmin.from("grading_runs").insert({
